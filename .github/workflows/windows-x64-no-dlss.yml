@@ -23,6 +23,12 @@ jobs:
             /*
             !/third_party/dlss-nr-on-vulkan/weights/
 
+      # The version comes from the newest tag (cmake/GitTagVersion.cmake), and
+      # the checkout above brings none: without them the build calls itself a
+      # bare "2.2.3", with no revision to tell it from the release.
+      - name: Fetch the tags
+        run: git fetch --depth=1 origin "+refs/tags/*:refs/tags/*"
+
       - name: Prepare Visual Studio environment
         uses: ilammy/msvc-dev-cmd@v1.13.0
         with:
