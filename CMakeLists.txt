@@ -720,7 +720,7 @@ if(NOT TRANSLATIONS_ONLY)
     add_subdirectory(third_party/include/stb)
     add_subdirectory(third_party/include/ghc)
 
-    if(ENABLE_VULKAN)
+    if(ENABLE_DLSS_NR)
         include_directories(third_party/dlss-nr-on-vulkan/src/ref)
         # The vendored project registers its own ctest suite: a C/Python
         # reference comparison plus the publish and claims linters of its

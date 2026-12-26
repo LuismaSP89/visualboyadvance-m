@@ -609,6 +609,17 @@ else()
     set(ENABLE_MOLTENVK OFF)
 endif()
 
+# The DLSS NR display filter (third_party/dlss-nr-on-vulkan) needs the Vulkan
+# headers, so it is only offered with ENABLE_VULKAN, but it is not the Vulkan
+# renderer: OFF keeps the renderer and leaves the filter, its model weights and
+# its shaders out of the binary. The frontends already handle its absence
+# (dlssnr::Available() is false and VBAM_ENABLE_DLSS_NR is not defined).
+if(ENABLE_VULKAN)
+    option(ENABLE_DLSS_NR "Enable the DLSS NR display filter (requires Vulkan)" ON)
+else()
+    set(ENABLE_DLSS_NR OFF)
+endif()
+
 if(ENABLE_SDL3)
    set(CMAKE_C_FLAGS      "-DENABLE_SDL3 ${CMAKE_C_FLAGS}")
    set(CMAKE_CXX_FLAGS    "-DENABLE_SDL3 ${CMAKE_CXX_FLAGS}")
