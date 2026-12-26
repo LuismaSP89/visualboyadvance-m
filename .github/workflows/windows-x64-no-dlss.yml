@@ -1,0 +1,66 @@
+name: Windows x64 (no DLSS)
+
+# Fork build: the wxWidgets port for 64-bit Windows with the Vulkan renderer but
+# without the DLSS NR display filter, its model weights or its shaders.
+on:
+  push:
+    branches: [no-dlss]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout the code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-tags: true
+          # The DLSS NR weights are 1.5 GB of generated C that this build never
+          # compiles: leave them out of the checkout.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/third_party/dlss-nr-on-vulkan/weights/
+
+      - name: Prepare Visual Studio environment
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+        with:
+          arch: x64
+
+      # No online updates: the updater would offer the upstream builds, which
+      # carry DLSS NR.
+      - name: Configure
+        run: >-
+          cmake -B build -G Ninja
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          -DCMAKE_BUILD_TYPE=Release
+          -DENABLE_DLSS_NR=OFF
+          -DENABLE_ONLINEUPDATES=OFF
+          -DBUILD_TESTING=OFF
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Check that DLSS NR is not in the binary
+        shell: bash
+        run: |
+          exe=build/visualboyadvance-m.exe
+          ls -l "$exe"
+          if grep -a -q -e "nr_frame_adopt_vulkan" -e "xmx_adopt" "$exe"; then
+            echo "DLSS NR symbols found in $exe"
+            exit 1
+          fi
+          size=$(stat -c %s "$exe")
+          echo "Size: $((size / 1048576)) MB"
+          if [ "$size" -gt 104857600 ]; then
+            echo "The binary is over 100 MB: the DLSS NR weights are probably in it"
+            exit 1
+          fi
+
+      - name: Upload the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: visualboyadvance-m-Win-x86_64-no-dlss
+          path: build/visualboyadvance-m.exe
+          if-no-files-found: error
