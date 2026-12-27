@@ -129,20 +129,31 @@ public:
         tc->SetValidator(wxTextValidator(wxFILTER_NONE, &gopts.link_host));
         tc->SetValue(gopts.link_host);
     }
+    // The Game Boy's link cable is for two players. Three and four are on a
+    // Four Player Adapter, which few games are made for.
+    static bool GBCableOnly()
+    {
+        return wxGetApp().frame->GetConfiguredLinkMode() == LINK_GAMEBOY_SOCKET
+            && !CurrentGB().g_gbCartData.four_player_adapter();
+    }
+
+    // Players 3 and 4, where the game can have them. Before the dialog is
+    // shown: GTK has its size by the time of wxEVT_INIT_DIALOG.
+    void ShowPlayerChoices()
+    {
+        const bool show = !GBCableOnly();
+        for (const char* name : {"Link3P", "Link4P", "ButtonsRom3Lab", "ButtonsRom3",
+                 "ButtonsRom4Lab", "ButtonsRom4"})
+            XRCCTRL_D(*dlg, wxString::FromAscii(name), wxWindow)->Show(show);
+        // The rows come and go with the game: not the size with all of them.
+        dlg->SetMinSize(wxDefaultSize);
+        dlg->GetSizer()->SetSizeHints(dlg);
+    }
+
     // Runs on every show, before the validators push data into the
-    // controls: the GB serial protocol is strictly 2-player, so clamp the
-    // player count and gray the 3P/4P choices for a GB session.
+    // controls.
     void OnInitDialog(wxInitDialogEvent& ev)
     {
-        const bool gb2p =
-            wxGetApp().frame->GetConfiguredLinkMode() == LINK_GAMEBOY_SOCKET;
-
-        if (gb2p && n_players > 2)
-            n_players = 2;
-
-        XRCCTRL(*dlg, "Link3P", wxRadioButton)->Enable(!gb2p);
-        XRCCTRL(*dlg, "Link4P", wxRadioButton)->Enable(!gb2p);
-
         const bool buttons = OPTION(kGBALinkButtons);
         const bool rollback = !buttons && OPTION(kGBALinkRollback);
         XRCCTRL(*dlg, "LinkModeProtocol", wxRadioButton)->SetValue(!buttons && !rollback);
@@ -177,8 +188,12 @@ public:
     {
         const bool srv = XRCCTRL(*dlg, "Server", wxRadioButton)->GetValue();
         const bool buttons = ButtonsModeSelected();
-        const bool gb2p =
-            wxGetApp().frame->GetConfiguredLinkMode() == LINK_GAMEBOY_SOCKET;
+        // The link protocol mode does not have the Four Player Adapter.
+        const bool gb2p = GBCableOnly()
+            || (wxGetApp().frame->GetConfiguredLinkMode() == LINK_GAMEBOY_SOCKET
+                && XRCCTRL(*dlg, "LinkModeProtocol", wxRadioButton)->GetValue());
+        if (gb2p && !XRCCTRL(*dlg, "Link2P", wxRadioButton)->GetValue())
+            XRCCTRL(*dlg, "Link2P", wxRadioButton)->SetValue(true);
 
         if (okb)
             okb->SetLabel(srv ? _("Start!") : _("Connect"));
@@ -189,8 +204,8 @@ public:
         XRCCTRL(*dlg, "ButtonsRomLab", wxStaticText)->Enable(buttons);
         XRCCTRL(*dlg, "ButtonsRom", wxFilePickerCtrl)->Enable(buttons);
 
-        const bool four = !gb2p && XRCCTRL(*dlg, "Link4P", wxRadioButton)->GetValue();
-        const bool three = four || (!gb2p && XRCCTRL(*dlg, "Link3P", wxRadioButton)->GetValue());
+        const bool four = XRCCTRL(*dlg, "Link4P", wxRadioButton)->GetValue();
+        const bool three = four || XRCCTRL(*dlg, "Link3P", wxRadioButton)->GetValue();
         XRCCTRL(*dlg, "ButtonsRom3Lab", wxStaticText)->Enable(buttons && three);
         XRCCTRL(*dlg, "ButtonsRom3", wxFilePickerCtrl)->Enable(buttons && three);
         XRCCTRL(*dlg, "ButtonsRom4Lab", wxStaticText)->Enable(buttons && four);
@@ -441,14 +456,15 @@ public:
 
         MainFrame* mf = wxGetApp().frame;
 
-        // Backstop for the 2-player GB serial limit: a GB server with more
-        // slaves would never transfer (the exchange code requires exactly
-        // one slave).
-        if (mf->GetConfiguredLinkMode() == LINK_GAMEBOY_SOCKET)
-            n_players = 2;
-
         const bool buttons = ButtonsModeSelected();
         const bool rollback = RollbackModeSelected();
+
+        // Backstop for the 2-player limit of the Game Boy's cable: a server
+        // with more slaves would not start in the link protocol mode.
+        if (mf->GetConfiguredLinkMode() == LINK_GAMEBOY_SOCKET
+            && ((!buttons && !rollback) || GBCableOnly()))
+            n_players = 2;
+
         if (server) {
             OPTION(kGBALinkButtons) = buttons;
             OPTION(kGBALinkRollback) = rollback;
@@ -531,6 +547,11 @@ public:
         }
     }
 } net_link_handler;
+
+void PrepareNetLinkDialog()
+{
+    net_link_handler.ShowPlayerChoices();
+}
 #endif
 
 // manage the cheat list dialog
