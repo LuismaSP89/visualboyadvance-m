@@ -458,7 +458,7 @@ MASKED_HANDLER(LanLink, CMDEN_LINK_ANY) {
 #ifndef NO_LINK
     // The menu entry reads "Stop Link" while a session is up, so acting on it
     // is unambiguous and needs no confirmation.
-    if (GetOpenLinkMode() != LINK_DISCONNECTED) {
+    if (GetOpenLinkMode() != LINK_DISCONNECTED && !GameCubeLinkIdle()) {
         CloseLink();
         systemScreenMessage(tr("Link stopped"));
         panel->SetFrameTitle();
@@ -474,7 +474,9 @@ MASKED_HANDLER(LanLink, CMDEN_LINK_ANY) {
     // Dolphin and the network modes collect host / player count in the
     // NetLink dialog. Everything else in local mode attaches directly.
     if (configured == LINK_GAMECUBE_DOLPHIN || !OPTION(kGBALinkProto)) {
-        ShowModal(LoadDialog("NetLink"));
+        QDialog* dlg = LoadDialog("NetLink");
+        if (ShowModal(dlg) == QDialog::Accepted && static_cast<dialogs::NetLink*>(dlg)->WithoutGame())
+            panel->LoadNoCartridge();
         panel->SetFrameTitle();
         EnableNetworkMenu();
         return;
@@ -482,7 +484,10 @@ MASKED_HANDLER(LanLink, CMDEN_LINK_ANY) {
 
     // Local (IPC) mode: the attach is synchronous, no dialog needed.
     CloseLink();
-    RestartLinkSession();
+    // A player who joins with no game waits for player 1's (Single-Pak).
+    if (RestartLinkSession() && configured == LINK_CABLE_IPC && GetLinkPlayerId() > 0
+        && panel->game_type() == IMAGE_UNKNOWN)
+        panel->LoadNoCartridge();
     panel->SetFrameTitle();
     EnableNetworkMenu();
 #endif

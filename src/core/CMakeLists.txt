@@ -56,8 +56,10 @@ target_sources(vbam-core
     gba/gbaRtc.cpp
     gba/gbaScheduler.cpp
     gba/gbaSound.cpp
+    gba/internal/biosCalls.h
     gba/internal/gbaBios.cpp
     gba/internal/gbaBios.h
+    gba/internal/joyBoot.h
     gba/internal/gbaEreader.cpp
     gba/internal/gbaEreader.h
     gba/internal/gbaSram.cpp
@@ -147,6 +149,7 @@ if(ENABLE_LINK)
         gba/linkRollbackRfu.cpp
         gba/internal/gbFourPlayer.h
         gba/internal/linkGuess.h
+        gba/internal/linkNormal.h
         gba/internal/linkRollback.h
         gba/internal/linkRollbackCable.h
         gba/internal/linkRollbackGB.h

@@ -28,9 +28,11 @@
 #include "core/gba/gbaPrint.h"
 #include "core/gba/gbaScheduler.h"
 #include "core/gba/gbaSound.h"
+#include "core/gba/internal/biosCalls.h"
 #include "core/gba/internal/gbaBios.h"
 #include "core/gba/internal/gbaEreader.h"
 #include "core/gba/internal/gbaSram.h"
+#include "core/gba/internal/joyBoot.h"
 
 #if defined(VBAM_ENABLE_DEBUGGER)
 #include "core/gba/gbaElf.h"
@@ -684,6 +686,14 @@ void GBA::gbaScheduler_OnSioComplete() {
     }
     siocnt = static_cast<uint16_t>(siocnt & ~0x80u);
     UPDATE_REG(COMM_SIOCNT, siocnt);
+#ifndef NO_LINK
+    if (!(siocnt & 0x2000) && LinkGroundsNormalInput()) {
+        if (siocnt & 0x1000)
+            WRITE32LE(&g_ioMem[COMM_SIODATA32_L], 0);
+        else
+            g_ioMem[COMM_SIODATA8] = 0;
+    }
+#endif
     if (siocnt & 0x4000) {
         IF |= 0x80;
         UPDATE_REG(IO_REG_IF, IF);
@@ -703,6 +713,26 @@ void GBA::CPURaiseSioIRQ()
     IF |= 0x80;
     UPDATE_REG(IO_REG_IF, IF);
     CPUTestIRQ();
+}
+
+uint32_t GBA::CPUNormalWord(bool is_32_bits) const
+{
+    return is_32_bits ? READ32LE(&g_ioMem[COMM_SIODATA32_L]) : g_ioMem[COMM_SIODATA8];
+}
+
+void GBA::CPUTakeNormalWord(uint32_t word, bool is_32_bits)
+{
+    const uint16_t siocnt = READ16LE(&g_ioMem[COMM_SIOCNT]);
+    // In this mode, with the external clock, and ready.
+    if ((READ16LE(&g_ioMem[COMM_RCNT]) & 0x8000) || (siocnt & 0x3081) != (is_32_bits ? 0x1080 : 0x0080))
+        return;
+    if (is_32_bits)
+        WRITE32LE(&g_ioMem[COMM_SIODATA32_L], word);
+    else
+        g_ioMem[COMM_SIODATA8] = (uint8_t)word;
+    UPDATE_REG(COMM_SIOCNT, siocnt & ~0x80);
+    if (siocnt & 0x4000)
+        CPURaiseSioIRQ();
 }
 
 // Deferred SIO completion for the link layer: after `cycles`, the
@@ -2005,6 +2035,7 @@ void GBA::GBAMatrixWrite16(GBAMatrix_t *matrix, uint32_t address, uint16_t value
 
 int GBA::CPULoadRom(const char* szFile)
 {
+    no_cartridge = false;
     romSize = kRomBufferSize;
     if (g_rom != NULL) {
         CPUCleanUp();
@@ -2155,8 +2186,24 @@ int GBA::CPULoadRom(const char* szFile)
     return romSize;
 }
 
+int GBA::CPULoadNoCartridge()
+{
+    // The bus has the low half of the address on it, in halfwords.
+    char bus[0x200];
+    for (int i = 0; i < (int)sizeof(bus); i += 2) {
+        bus[i] = (char)(i >> 1);
+        bus[i + 1] = 0;
+    }
+    coreOptions.cpuIsMultiBoot = false;
+    const int size = CPULoadRomData(bus, sizeof(bus));
+    no_cartridge = size != 0;
+    coreOptions.saveType = GBA_SAVE_NONE;
+    return size;
+}
+
 int GBA::CPULoadRomData(const char* data, int size)
 {
+    no_cartridge = false;
     const int maxSize = coreOptions.cpuIsMultiBoot ? SIZE_WRAM : kRomBufferSize;
     if (data == NULL || size <= 0 || size > maxSize) {
         return 0;
@@ -2633,6 +2680,27 @@ void GBA::CPUSoftwareInterrupt()
     reg[15].I += 4;
 }
 
+// The call that a SWI instruction made, by the built-in BIOS's GBA code
+// (biosCalls.c).
+void GBA::BIOS_EnterCall()
+{
+    CPUSoftwareInterrupt();
+    armNextPC = kBiosEntry;
+    reg[15].I = kBiosEntry;
+    ARM_PREFETCH;
+    reg[15].I += 4;
+}
+
+uint32_t GBA::NoCartridgeStart() const
+{
+#ifndef NO_LINK
+    const LinkMode mode = GetLinkMode();
+    if (mode == LINK_CABLE_IPC || mode == LINK_CABLE_SOCKET)
+        return kBiosCableEntry;
+#endif
+    return kJoyBootAddress;
+}
+
 void GBA::CPUSoftwareInterrupt(int comment)
 {
     if (armState)
@@ -3051,10 +3119,10 @@ void GBA::CPUSoftwareInterrupt(int comment)
                 VCOUNT);
         }
 #endif
-        if (reg[0].I)
-            soundPause();
-        else
-            soundResume();
+        // The BIOS takes some time for it, a step of 2 at a time, for there
+        // to be no click.
+        CPUWriteHalfWord(0x4000088,
+            DowncastU16((CPUReadHalfWord(0x4000088) & 0xFC00) | (reg[0].I ? 0x200 : 0)));
         break;
     case 0x1A:
         BIOS_SndDriverInit();
@@ -3064,19 +3132,35 @@ void GBA::CPUSoftwareInterrupt(int comment)
         BIOS_SndDriverMode();
         SWITicks = 280000;
         break;
-    case 0x1C:
-        BIOS_SndDriverMain();
-        SWITicks = 11050; //avg
+    case 0x1C: // SoundDriverMain
+    case 0x1E: // SoundChannelClear
+    case 0x20: // MusicPlayerOpen
+    case 0x21: // MusicPlayerStart
+    case 0x22: // MusicPlayerStop
+    case 0x23: // MusicPlayerContinue
+    case 0x24: // MusicPlayerFadeOut
+    case 0x25: // MultiBoot
+        BIOS_EnterCall();
         break;
     case 0x1D:
         BIOS_SndDriverVSync();
         SWITicks = 44;
         break;
-    case 0x1E:
-        BIOS_SndChannelClear();
-        break;
     case 0x1F:
         BIOS_MidiKey2Freq();
+        break;
+    case 0x26: // HardReset, without the intro
+        BIOS_RegisterRamReset(0xff);
+        g_internalRAM[0x7ffa] = 0; // not to the program in EWRAM
+        BIOS_SoftReset();
+        ARM_PREFETCH;
+        break;
+    case 0x27: // CustomHalt: r2 is what goes in HALTCNT
+        holdState = true;
+        holdType = -1;
+        if (reg[2].I & 0x80)
+            stopState = true;
+        cpuNextEvent = cpuTotalTicks;
         break;
     case 0x28:
         BIOS_SndDriverVSyncOff();
@@ -3097,13 +3181,18 @@ void GBA::CPUSoftwareInterrupt(int comment)
         break;
     case 0x2A:
         BIOS_SndDriverJmpTableCopy();
-        if (coreOptions.useBios) {
-            // Real BIOS dispatch for the bits we don't emulate.
-            CPUSoftwareInterrupt();
-            return;
-        }
-        // HLE-only mode: warn (was the original /* fallthrough */ behavior).
-        goto unsupported_swi;
+        break;
+    case 0x2B: // these two are biosCalls.c's own
+        if (reg[15].I >= 0x4000)
+            goto unsupported_swi;
+        BIOS_SndDriverMix();
+        SWITicks = 11050; //avg
+        break;
+    case 0x2C:
+        if (reg[15].I >= 0x4000)
+            goto unsupported_swi;
+        BIOS_SndDriverSub1(reg[0].I);
+        break;
     default:
         if (coreOptions.useBios) {
             // No HLE handler -- dispatch to real BIOS so unknown SWIs
@@ -4597,8 +4686,7 @@ void GBA::CPUUpdateRegister(uint32_t address, uint16_t value)
             cur &= ~JOYCNT_RECV_COMPLETE;
         if (value & JOYCNT_SEND_COMPLETE)
             cur &= ~JOYCNT_SEND_COMPLETE;
-        if (value & JOYCNT_INT_ENABLE)
-            cur |= JOYCNT_INT_ENABLE;
+        cur = (cur & ~JOYCNT_INT_ENABLE) | (value & JOYCNT_INT_ENABLE);
 
         UPDATE_REG(COMM_JOYCNT, cur);
     } break;
@@ -4631,7 +4719,8 @@ void GBA::CPUUpdateRegister(uint32_t address, uint16_t value)
         break;
 
     case COMM_JOYSTAT:
-        UPDATE_REG(COMM_JOYSTAT, (READ16LE(&g_ioMem[COMM_JOYSTAT]) & 0x0a) | (value & ~0x0a));
+        // Only the two general purpose bits are the game's to write.
+        UPDATE_REG(COMM_JOYSTAT, (READ16LE(&g_ioMem[COMM_JOYSTAT]) & 0x0a) | (value & 0x30));
         break;
 
     case IO_REG_IE:
@@ -4843,6 +4932,13 @@ void GBA::CPUInit(const char* biosFileName, bool useBiosFile)
 
     if (!coreOptions.useBios) {
         memcpy(g_bios, myROM, sizeof(myROM));
+        for (size_t i = 0; i < sizeof(kJoyBootCode) / 4; i++)
+            WRITE32LE(((uint32_t*)&g_bios[kJoyBootAddress + i * 4]), kJoyBootCode[i]);
+        for (size_t i = 0; i < sizeof(kBiosCallsCode) / 4;) {
+            uint32_t address = kBiosCallsCode[i++];
+            for (uint32_t words = kBiosCallsCode[i++]; words; words--, address += 4)
+                WRITE32LE(((uint32_t*)&g_bios[address]), kBiosCallsCode[i++]);
+        }
     }
 
     int i = 0;
@@ -5001,7 +5097,7 @@ void GBA::CPUReset()
 
     DISPCNT = 0x0080;
     DISPSTAT = 0x0000;
-    VCOUNT = (coreOptions.useBios && !coreOptions.skipBios) ? 0 : 0x007E;
+    VCOUNT = StartsInBios() ? 0 : 0x007E;
     BG0CNT = 0x0000;
     BG1CNT = 0x0000;
     BG2CNT = 0x0000;
@@ -5087,13 +5183,13 @@ void GBA::CPUReset()
         reg[R13_SVC].I = 0x03007FE0;
         armIrqEnable = true;
     } else {
-        if (coreOptions.useBios && !coreOptions.skipBios) {
+        if (StartsInBios()) {
             reg[15].I = 0x00000000;
             armMode = 0x13;
             armIrqEnable = false;
         } else {
             reg[13].I = 0x03007F00;
-            reg[15].I = 0x08000000;
+            reg[15].I = no_cartridge ? NoCartridgeStart() : 0x08000000;
             reg[16].I = 0x00000000;
             reg[R13_IRQ].I = 0x03007FA0;
             reg[R13_SVC].I = 0x03007FE0;
@@ -5130,7 +5226,7 @@ void GBA::CPUReset()
     biosProtected[2] = 0x29;
     biosProtected[3] = 0xe1;
 
-    lcdTicks = (coreOptions.useBios && !coreOptions.skipBios) ? 1008 : 208;
+    lcdTicks = StartsInBios() ? 1008 : 208;
     lcdNextEventAbsCycle = cpuAbsCycle + lcdTicks;
     timer0On = false;
     timer0Ticks = 0;
@@ -5264,6 +5360,11 @@ void GBA::CPUInterrupt()
 
 
 
+#ifndef NO_LINK
+// How far the CPU runs between two updates of the link, in cycles.
+static constexpr int kLinkHorizon = 64;
+#endif
+
 void GBA::CPULoop(int ticks)
 {
     int clockTicks;
@@ -5271,17 +5372,18 @@ void GBA::CPULoop(int ticks)
     // variable used by the CPU core
     cpuTotalTicks = 0;
 
-#ifndef NO_LINK
-// shuffle2: what's the purpose?
-//if(GetLinkMode() != LINK_DISCONNECTED)
-//cpuNextEvent = 1;
-#endif
-
     cpuBreakLoop = false;
     cpuNextEvent = CPUUpdateTicks();
     if (cpuNextEvent > ticks)
         cpuNextEvent = ticks;
-    
+#ifndef NO_LINK
+    // The link's next update, as below: a transfer that ended before it was
+    // otherwise late by up to a scanline here, once a frame, and the next one
+    // took this side's answer before the game had written it.
+    if (cpuNextEvent > kLinkHorizon && GetLinkMode() != LINK_DISCONNECTED)
+        cpuNextEvent = kLinkHorizon;
+#endif
+
     for (;;) {
         if (!holdState && !SWITicks) {
             if (armState) {
@@ -5298,8 +5400,19 @@ void GBA::CPULoop(int ticks)
                     return;
             }
             clockTicks = 0;
-        } else
+        } else {
             clockTicks = CPUUpdateTicks();
+#ifndef NO_LINK
+            // Halted, and linked: no further than the link's next update, for
+            // the interrupt of a transfer that ends then to be taken before
+            // the next one begins. A game that answers from it (the BIOS,
+            // while it receives a game) was otherwise too late.
+            const int toEvent = cpuNextEvent - cpuTotalTicks;
+            if (clockTicks > toEvent && toEvent > 0
+                && GetLinkMode() != LINK_DISCONNECTED)
+                clockTicks = toEvent;
+#endif
+        }
 
         cpuTotalTicks += clockTicks;
         cpuAbsCycle   += clockTicks;
@@ -6181,7 +6294,7 @@ void GBA::CPULoop(int ticks)
             // due (==0) event is never stranded (see the halt-wake note above).
             // JoyBus keeps its 1-tick cadence for its tighter GC-side timing.
             {
-                const int linkHorizon = gba_joybus_active ? 1 : 64;
+                const int linkHorizon = gba_joybus_active ? 1 : kLinkHorizon;
                 if ((GetLinkMode() != LINK_DISCONNECTED || gba_joybus_active)
                     && cpuNextEvent > linkHorizon)
                     cpuNextEvent = linkHorizon;

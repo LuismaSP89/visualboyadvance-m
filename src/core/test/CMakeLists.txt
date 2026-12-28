@@ -47,6 +47,27 @@ if(NOT COMPILE_ONLY)
     endif()
 endif()
 
+# gba_bios_tests: the built-in BIOS's calls, against what the GBA's does.
+if(NOT COMPILE_ONLY AND NOT VBAM_TARGET_RETRO68)
+    add_executable(gba_bios_tests gba_bios_test.cpp)
+    target_link_libraries(gba_bios_tests PRIVATE
+        vbam-core
+        vbam-core-fake
+        GTest::gtest_main
+    )
+    if(APPLE)
+        if(NOT LIBICONV_LIB)
+            find_library(LIBICONV_LIB NAMES libiconv iconv)
+        endif()
+        target_link_libraries(gba_bios_tests PRIVATE
+            "-framework CoreFoundation" ${LIBICONV_LIB})
+    endif()
+
+    if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+        vbam_gtest_discover_tests(gba_bios_tests)
+    endif()
+endif()
+
 # link_upnp_tests: the link's UPnP module without a router -- address
 # classification, the loopback/option checks, the stub without ENABLE_UPNP.
 # Nothing in it reaches the network.
@@ -390,7 +411,7 @@ if(ENABLE_LINK AND (UNIX OR WIN32) AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
         set(_link_ipc_test "${MINGW_TEST_WRAPPER}" $<TARGET_FILE:link_ipc_test>)
     endif()
     foreach(_t role_assignment stale_recovery gb_exchange gb_third_instance
-            idle_overflow)
+            idle_overflow multiboot)
         add_test(NAME link.ipc.${_t} COMMAND ${_link_ipc_test} --test ${_t})
         set_tests_properties(link.ipc.${_t} PROPERTIES
             LABELS "link" TIMEOUT 120)
@@ -439,7 +460,7 @@ if(ENABLE_LINK AND (UNIX OR WIN32) AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
     endif()
     foreach(_t handshake handshake_retry cable slave_commit pause
             idle_overflow gb gb_late gb_collide disconnect
-            disconnect_goodbye reconnect bind_conflict gp banner seats)
+            disconnect_goodbye reconnect bind_conflict gp banner seats multiboot)
         add_test(NAME link.socket.${_t}
             COMMAND ${_link_socket_test} --test ${_t})
         set_tests_properties(link.socket.${_t} PROPERTIES
@@ -1252,6 +1273,23 @@ if(TARGET emerald_link_runner
                  --speed 0 --timeout 2000)
     set_tests_properties(link.advancewars.versus.rollback PROPERTIES
         LABELS "link;advancewars;rollback" TIMEOUT 600)
+    # Single-Pak: player 1 has no cartridge, and its BIOS takes the game from
+    # player 0's over the cable, which then sends the rest in normal mode.
+    foreach(_mode ipc socket rollback)
+        set(_dump "${CMAKE_CURRENT_BINARY_DIR}/advancewars-singlepak-${_mode}")
+        file(MAKE_DIRECTORY "${_dump}")
+        add_test(NAME link.advancewars.singlepak.${_mode}
+                 COMMAND emerald_link_runner --mode ${_mode}
+                     --rom "${TEST_ADVANCE_WARS_ROM}" --no-rtc --no-cartridge
+                     --sav0 "${_advancewars_dir}/advancewars_p0.sav"
+                     --sav1 none
+                     --script0 "${CMAKE_CURRENT_SOURCE_DIR}/advancewars_singlepak_p0.script"
+                     --script1 "${CMAKE_CURRENT_SOURCE_DIR}/advancewars_singlepak_p1.script"
+                     --dump "${_dump}"
+                     --speed 0 --timeout 2000)
+        set_tests_properties(link.advancewars.singlepak.${_mode} PROPERTIES
+            LABELS "link;advancewars" TIMEOUT 600)
+    endforeach()
     message(STATUS "vbam-core test: link.advancewars.* enabled")
 elseif(TARGET emerald_link_runner)
     foreach(_mode ipc socket)
@@ -1596,6 +1634,12 @@ if(TEST link.advancewars.versus.rollback)
         "${TEST_ADVANCE_WARS_ROM}" "${_advancewars_dir}/advancewars_p0.sav"
         "${_advancewars_dir}/advancewars_p1.sav"
         ${_fps_scripts} ${_fps_buttons} --link cable --no-rtc)
+    # The download to a player without a cartridge as well, and the battle.
+    vbam_link_fps_test(advancewars.singlepak.rollback emerald_link_runner
+        "${TEST_ADVANCE_WARS_ROM}" "${_advancewars_dir}/advancewars_p0.sav" none
+        "${CMAKE_CURRENT_SOURCE_DIR}/advancewars_singlepak_p0.script"
+        "${CMAKE_CURRENT_SOURCE_DIR}/advancewars_singlepak_p1.script"
+        ${_fps_played} --no-rtc --no-cartridge)
 endif()
 if(TEST link.ffta.trade.rollback)
     foreach(_scenario trade battle)

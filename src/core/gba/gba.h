@@ -880,10 +880,9 @@ public:
     void BIOS_RLUnCompWram();
     void BIOS_RegisterRamReset(uint32_t flags);
     void BIOS_RegisterRamReset();
-    void BIOS_SndChannelClear();
     void BIOS_SndDriverInit();
     void BIOS_SndDriverJmpTableCopy();
-    void BIOS_SndDriverMain();
+    void BIOS_SndDriverMix();
     void BIOS_SndDriverMode();
     void BIOS_SndDriverSub1(uint32_t p1);
     void BIOS_SndDriverVSync();
@@ -908,12 +907,21 @@ public:
     bool CPUIsZipFile(const char* file);
     int CPULoadRom(const char* szFile);
     int CPULoadRomData(const char* data, int size);
+    // A GBA with no cartridge in it, which waits for another machine to send
+    // it a program. Returns 0 if there is no memory.
+    int CPULoadNoCartridge();
+    bool HasNoCartridge() const { return no_cartridge; }
     void CPULoop(int ticks);
     // Raise the serial interrupt (IF bit 7) on behalf of the link layer.
     // Sets IF and re-arms the kSchedIrq scheduler event; gbaLink.cpp must
     // use this instead of writing IF directly, or a game halted in
     // IntrWait on the serial IRQ is never woken.
     void CPURaiseSioIRQ();
+    // Normal mode transfers on the link cable (internal/linkNormal.h), of 8 or
+    // 32 bits: the word that this side sends, and one that came from another
+    // side with its clock, if the game waits for that.
+    uint32_t CPUNormalWord(bool is_32_bits) const;
+    void CPUTakeNormalWord(uint32_t word, bool is_32_bits);
     uint8_t CPUReadBackup(uint32_t address);
     bool CPUReadBatteryFile(const char* fileName);
     uint8_t CPUReadByte(uint32_t address);
@@ -934,6 +942,7 @@ public:
     // (an IRQ raised synchronously races the game's IntrWait entry).
     void CPUScheduleSioCompletion(int cycles);
     void CPUSoftwareInterrupt();
+    void BIOS_EnterCall();
     void CPUSoftwareInterrupt(int comment);
     void CPUSwap(volatile uint32_t* a, volatile uint32_t* b);
     void CPUSwap(uint32_t* a, uint32_t* b);
@@ -1855,6 +1864,18 @@ public:
     //  {0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint8_t biosProtected[4];
     bool cpuBiosSwapped = false;
+    bool no_cartridge = false;
+    // Whether the BIOS file runs from its start: without a cartridge there is
+    // nothing to skip to.
+    bool StartsInBios() const
+    {
+        return coreOptions.useBios && (!coreOptions.skipBios || no_cartridge);
+    }
+    // Where the built-in BIOS starts without a cartridge: what receives a
+    // program from the first player on a link cable (biosCalls.c), or else from
+    // a GameCube (joyBoot.s).
+    uint32_t NoCartridgeStart() const;
+    static constexpr uint32_t kJoyBootAddress = 0x800;
     uint32_t myROM[173] = {
     0xEA000006,
     0xEA000093,

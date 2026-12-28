@@ -50,31 +50,37 @@ these saves, though: other saves need new scripts.
 
 The battle runs over the cable on the IPC and the socket link, played
 from the ROM or replayed from the recording, and the socket recording
-again over a link with 50 ms each way. Not covered:
+again over a link with 50 ms each way.
+
+**Single-Pak** link play: the other GBAs boot the game over the cable
+from the BIOS, with no cartridge. Only player 0's save is used.
+`link.advancewars.singlepak.<ipc|socket|rollback>` plays it from the ROM
+with the runner's `--no-cartridge` (player 1 has none, and the built-in
+BIOS receives the game), up to a turn of each. There is no recording of
+it: `link.ipc.multiboot` and `link.socket.multiboot` send a program and
+normal mode words of their own.
+
+Not covered:
 
 - **Wireless Adapter**: Advance Wars has no support for it (the ROM has
   no RFU library; Emerald's names its `RFU_V1026`).
-- **Single-Pak** link play: the other GBAs boot the game over the cable
-  from the BIOS, with no cartridge. The runner loads a ROM into every
-  player, and the multiboot receiver is the real BIOS's, which the
-  runner does not have.
 - **Trade Maps**: it trades Design Room maps, and these saves have none
   ("There is no one to send map data to.").
 
 ## Recording
 
 Without the ROM the tests replay `advancewars_versus_p{0,1}.linktrace.gz`,
-made with the runner's `--capture` over the IPC link from the ROM, saves
-and scripts above:
+made with the runner's `--capture` over the socket link from the ROM,
+saves and scripts above:
 
-    emerald_link_runner --mode ipc --rom <Advance Wars> --no-rtc \
+    emerald_link_runner --mode socket --rom <Advance Wars> --no-rtc \
         --sav0 advancewars_p0.sav --sav1 advancewars_p1.sav \
         --script0 advancewars_versus_p0.script \
         --script1 advancewars_versus_p1.script \
         --dump <dir> --speed 0 --timeout 2000 --capture advancewars_versus
 
 They hold no ROM data, only the games' link register writes and what
-each of the 4135 transfers delivered (see emerald-fixtures.md for the
+each of the 4115 transfers delivered (see emerald-fixtures.md for the
 format); none of their 16-byte runs of transferred data occurs in the
 ROM. The game clocks a transfer about every half frame for as long as
 the session lasts, idle words (0x7FFF) included, and its slave rewrites
@@ -85,4 +91,6 @@ four thousand. `link.advancewars.versus.socket.latency` keeps the first
 names cross.
 
 New scripts or saves need a new recording: capture again and replace
-both files.
+both files. Player 1's port must not change its mode during a transfer in
+it, which a replay does not get at the same place: a `W ... c` event less
+than 6044 cycles before a `C` one (over the IPC link the game does that).
